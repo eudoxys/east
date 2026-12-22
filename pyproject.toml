@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.package-data]
 # list every file pattern the package reads at run time
-"{{{PACKAGE}}}" = ["*.py"]
+east = ["*.py","data/*"]
 
 [tool.setuptools.dynamic]
 dependencies = {file=["requirements.txt"]}
 
 [project]
-name = "{{{PACKAGE}}}"
+name = "east"
 version = "0.0.0" # 0.0.0 = unreleased (hidden by `epm index`)
-description = "{{{PACKAGE_DESCRIPTION}}}"
+description = "Eastern Interconnection transmission network model"
 authors = [
     {name = "David P. Chassin <dchassin@eudoxys.com>"},
     ]
@@ -32,16 +32,32 @@ classifiers = [
 dynamic = ["dependencies"]
 
 [project.urls]
-Homepage = "https://github.com/eudoxys/{{{PACKAGE}}}"
-Documentation = "https://www.eudoxys.com/{{{PACKAGE}}}"
-Repository = "https://github.com/eudoxys/{{{PACKAGE}}}.git"
-Issues = "https://github.com/eudoxys/{{{PACKAGE}}}/issues"
+Homepage = "https://github.com/eudoxys/east"
+Documentation = "https://www.eudoxys.com/east"
+Repository = "https://github.com/eudoxys/east.git"
+Issues = "https://github.com/eudoxys/east/issues"
 
 [project.scripts]
-"{{{PACKAGE}}}" = "{{{PACKAGE}}}.cli:main" # omit if there is no CLI
+east = "east.cli:main" # omit if there is no CLI
 
 [tool.pytest.ini_options]
-testpaths = ["{{{PACKAGE}}}/_test"]
+testpaths = ["east/_test"]
 markers = [
     "network: downloads external data (slow on an empty cache)",
     ]
+
+# Test coverage (CI runs `pytest --cov`; needs pytest-cov)
+[tool.coverage.run]
+source_pkgs = ["east"]
+omit = ["*/east/_test/*"]
+branch = true
+relative_files = true
+
+[tool.coverage.paths]
+# CI installs non-editable: report site-packages files as the source tree
+source = ["east/","*/site-packages/east/"]
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
+precision = 1

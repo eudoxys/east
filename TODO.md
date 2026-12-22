@@ -1,5 +1,9 @@
-# <Area>
+# Model
 
-- [x] Finished item (see `{{{PACKAGE}}}.module`)
+- [x] Network, generators, loads, and AC power flow for 2018 (see `east.model`)
 
-- [ ] Open item, with what remains
+- [ ] Remove the load corrections in `east.demand` when eudoxys/loads#89 is fixed
+
+- [ ] Find a source for line ratings, impedances, and transformers
+
+- [ ] Compare the model with published data (see `east/_validate/README.md`)

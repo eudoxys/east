@@ -1,90 +1,99 @@
-# eudoxys/{{{PACKAGE}}} — package design (draft 1)
+# eudoxys/east — package design (draft 2)
 
-Status: draft, YYYY-MM-DD
+Status: design agreed, 2026-12-22; decisions 3, 9b, 10b, 10c, 11, and 12
+revised or added for AC power flow, 2026-12-22 (to be reviewed)
 
 ## Purpose
 
-What the package models or provides, from which sources, at what resolution.
-What is excluded and where that lives instead. Coverage (period, region).
+`east` provides a substation-level transmission model of the US part of the
+Eastern Interconnection: nodes, aggregated power lines, transformers,
+generators, and county loads assigned to buses, with an AC power flow solution
+for any hour of 2018. Coverage: the 2,502 counties that `fips` labels `EAST`,
+less the Texas counties found to be on ERCOT (decision 10b). Excluded: WECC,
+ERCOT, Canada, and lines below 100 kV.
 
 ## Decisions settled
 
-Numbers are permanent: add `Nb` rows for related later decisions; edit a
-reversed decision in place and note the date.
-
 | # | Decision |
 |---|---|
-| 1 | ... |
+| 1 | Nodes are the substations named at the line ends of `powerlines`. `substations.csv` cannot supply them: its 1,000 rows are all in California. |
+| 2 | Lines of 100 kV and above are kept. A missing voltage is taken from the voltage class and neighboring lines; lines with no usable voltage are left out. |
+| 3 | A substation is one node with one bus per voltage. Voltages within 10% share a bus. Adjacent voltages are joined by one equivalent transformer, rated at the smaller of the line capacities on its two sides (at least 100 MVA). Revised 2026-12-22: was one bus per substation without transformers; AC power flow needs them. |
+| 4 | Taps with two branches are joined in series and dead-end taps dropped. Points where three or more lines meet with no substation stay as `junction` nodes, without load or generation. |
+| 5 | One line per node pair and voltage; parallel circuits are combined. |
+| 6 | Only the largest connected network is kept. |
+| 7 | AC lines that cross the `fips` interconnection boundary, and DC lines, are left out. |
+| 8 | Generators are the `powerplants` rows with status OP or SB. `uspvdb` and `uswtdb` cover western states only. Texas plants whose nearest line is not on the network are treated as ERCOT. |
+| 9 | A plant connects to the substation its catalog row names if that is within 15 km, else to the nearest substation whose lines can carry it. |
+| 9b | At its substation, a plant of 100 MW or more connects to the highest voltage whose lines can carry it, a smaller one to the lowest. |
+| 10 | County loads come from `loads.Total`. A county's load is shared among its buses below 300 kV by the capacity of their lines. A county with none is served from the nearest substation. |
+| 10b | The load of a Texas county that has transmission lines but no substation on the network is treated as ERCOT load and left out. Added 2026-12-22: 1.3 GW from Smith, Wood, and Van Zandt counties was otherwise served from one 138 kV bus up to 108 km away. |
+| 10c | A bus is given at most half the capacity of its lines in county load, at each county's highest load of the year. The excess goes to the nearest substations with room. Added 2026-12-22: the catalog lists one substation in Kings County NY, and the summer load could not cross its lines. It moves 1.5% of the load, in 48 counties, about 83% of it from New York City and Nassau County. |
+| 11 | Dispatch is least-cost DC, solved twice so that the second pass includes losses. Overloads and load shedding are allowed at a high price, so that data problems show up as numbers and not as failures. The angle across a branch is limited to 30 degrees. |
+| 12 | Reactive compensation is sized by the model: voltage is held at 1 pu everywhere, buses that need little support are released, and the rest get fixed shunts. The final solution holds voltage only at running generators. |
 
-## Conventions inherited from `eudoxys/<sibling>`
+## Conventions inherited from sibling packages
 
-- ...
+- Downloads and expensive results go through `cache.Cache`.
+- Times are UTC, hour-beginning. Units are in column names.
+- PYPOWER cases follow `pptools`, including `geodata` and `geotags`.
 
 ## Module layout
 
 ```
-{{{PACKAGE}}}/
-  module.py         Class: what it holds, Class(args)
-  # planned
-  future.py         Future: what it will hold
+east/
+  model.py       Model(time): builds and solves the model; summary(), write()
+  catalog.py     catalog tables, line geometry, county polygons
+  network.py     network(county), split_voltages(nodes,branches)
+  demand.py      demand(): corrected hourly county loads
+  attach.py      generators and county load shares
+  dispatch.py    least-cost DC dispatch
+  powerflow.py   AC power flow, reactive compensation
+  case.py        PYPOWER case file
+  cli.py         east build
+  data/          county polygons
 ```
 
-### Constructor and columns
+## Assumptions (not in the catalogs)
 
-Every data object has the same constructor,
-
-```python
-Class(arg:str,...,*,refresh:bool=False)
-```
-
-and returns ...
-
-| class | columns |
-|---|---|
-| `Class` | `name_UNITS`, ... |
-
-How composed objects combine their parts.
-
-## Sources
-
-| output | primary source | fallback | anchor/reconciliation |
-|---|---|---|---|
-
-## Method
-
-1. **Step.** ...
-
-State whether differences from reference totals are forced or reported.
-
-## Outputs
-
-### `table_name`
-
-Key: `(...)`.
-
-| column | dtype | notes |
+| Item | Value | Where to change it |
 |---|---|---|
+| Line impedance and rating | typical values by voltage | `network.LINE` |
+| Transformer reactance, X/R | 10% on its rating, 30 | `network.XFMR_X`, `network.XFMR_XR` |
+| Marginal cost | typical values by technology | `attach.COST` |
+| Largest county load at a bus | half its line capacity | `attach.LOAD_LIMIT` |
+| Load power factor | 0.98 | `Model.FACTOR` |
+| Generator MVAr limits | +40% / -20% of capacity | `powerflow.QMAX`, `powerflow.QMIN` |
+| Wind and hydro output | catalog capacity factor | `dispatch.available` |
+| Solar output | 0 at night, mean catalog capacity factor by day | `Model.SOLAR` |
 
-Example rows (values are illustrative only):
+## Load corrections
 
-```
-...
-```
-
-## Files and formats
-
-Naming, partitioning, format rule. Size estimates (to confirm on real data).
+Applied in `east.demand` until eudoxys/loads#89 is fixed: housing units are
+matched by the full Census name, Connecticut's homes are shared by ResStock's
+county counts, and negative net industrial load is set to 0.
 
 ## Dependencies and gaps in sibling packages
 
 | need | status |
 |---|---|
-| ... | `sibling.Class` ✔ / eudoxys/sibling PR #N (open) / none; new `module.py` |
+| catalogs | Eudoxys data archive `infrastructure/` ✔ |
+| substation catalog for the East | none; decision 1 |
+| correct residential load by county | eudoxys/loads#89 (open); `east.demand` corrects it |
+| county interconnection | `fips.Counties` `SYSTEM` ✔, but by whole county |
 
 ## Known issues to handle
 
-- Data quirks; assumptions (labeled as such, with how to override them).
+- The catalog lists few substations and underground lines in New York City and
+  Nassau County, so some of their load is served from up to 36 km away.
+- Interconnection is assigned by whole county, so some Texas plants, lines,
+  and loads may be on the wrong side.
+- `loads` excludes data centers and other large loads.
+
+There is no pass/fail validation threshold yet.
 
 ## Open questions
 
-None at this time.
+1. Is there a better source for line ratings, impedances, and transformers?
+2. Should junctions be eliminated so that every node is a substation?
+3. Should the model be compared with published flows or ratings, and which?
