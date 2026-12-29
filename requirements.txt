@@ -1,6 +1,11 @@
-# third-party packages (unpinned unless a pin is needed), e.g.
-# numpy
-# pandas
+highspy
+numpy>=2.0
+pandas
+pyarrow
+scipy
+shapely
 
-# sibling Eudoxys packages, e.g.
-# cache @ git+https://github.com/eudoxys/cache
+cache @ git+https://github.com/eudoxys/cache
+fips @ git+https://github.com/eudoxys/fips
+geohash @ git+https://github.com/eudoxys/geohash
+loads @ git+https://github.com/eudoxys/loads

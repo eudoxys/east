@@ -1,46 +1,57 @@
 # MANIFEST
 
-Map of the `eudoxys/{{{PACKAGE}}}` repository. Every tracked file is covered by
+Map of the `eudoxys/east` repository. Every tracked file is covered by
 one row or glob below; check with `python .github/check_manifest.py`.
 Update this file in the same PR that adds, moves, or deletes a file.
 
 ## Start here
 
 1. `CLAUDE.md` — conventions and working rules
-2. `DESIGN.md` — agreed design, decisions, planned modules
-3. `{{{PACKAGE}}}/__init__.py` — package docs and public API
-4. `{{{PACKAGE}}}/<core>.py` — the core model
+2. `DESIGN.md` — agreed design, decisions, assumptions
+3. `east/__init__.py` — package docs and public API
+4. `east/model.py` — the model and the order its parts run in
 
 ## Task index
 
-- Add a data source/class: copy `{{{PACKAGE}}}/<similar>.py`; export in `{{{PACKAGE}}}/__init__.py`; test in `{{{PACKAGE}}}/_test/test_<name>.py`; add rows here
-- Change an output column: module docstring example, `{{{PACKAGE}}}/__init__.py` Data section, `README.md`, `DESIGN.md` columns table
-- Add a CLI option: `{{{PACKAGE}}}/cli.py`, `{{{PACKAGE}}}/__init__.py` Syntax section
-- Regenerate curated data: script named in the data table below; update that folder's `README.md`
-- Release: `pyproject.toml` version; see the eudoxys-package skill checklist
+- Change line or transformer constants: `east/network.py` (`LINE`, `XFMR_*`); `DESIGN.md` assumptions table
+- Change how plants or loads are placed: `east/attach.py`; `east/_test/test_network.py`; `DESIGN.md` decisions 8–10c
+- Change the dispatch: `east/dispatch.py`; `east/_test/test_powerflow.py`
+- Change the AC solution or shunts: `east/powerflow.py`; `east/_test/test_powerflow.py`
+- Change an output column: `east/model.py`, `east/__init__.py` Data section, `DESIGN.md`
+- Remove the load corrections: `east/demand.py`, `DESIGN.md`, `TODO.md`
+- Release: `pyproject.toml` version; see `RELEASE.md` and the eudoxys-package skill checklist
 
 ## Package
 
 | Path | Purpose | Notes |
 |---|---|---|
-| `{{{PACKAGE}}}/__init__.py` | package docs, re-exports | pdoc landing page |
-| `{{{PACKAGE}}}/cli.py` | CLI `main()` | entry point `{{{PACKAGE}}}`; tested by `_test/test_cli.py` |
-
-Add a row for each new module, naming the test that covers it.
+| `east/__init__.py` | package docs, re-exports | pdoc landing page |
+| `east/cli.py` | CLI `main()` | entry point `east`; tested by `_test/test_cli.py` |
+| `east/model.py` | `Model`: build, solve, summarize, write | not covered by the fast tests; run `east build` |
+| `east/catalog.py` | catalog tables, line geometry, counties | downloads through `cache` |
+| `east/network.py` | nodes, lines, voltage levels, transformers | tested by `_test/test_network.py` |
+| `east/demand.py` | hourly county loads with corrections | slow on an empty cache; name matching tested by `_test/test_network.py` |
+| `east/attach.py` | plants and county load shares | tested by `_test/test_network.py` |
+| `east/dispatch.py` | least-cost DC dispatch | tested by `_test/test_powerflow.py` |
+| `east/powerflow.py` | AC power flow, reactive compensation | tested by `_test/test_powerflow.py` |
+| `east/case.py` | PYPOWER case file | tested by `_test/test_powerflow.py` |
 
 ## Tests and validation
 
 | Path | Purpose | Notes |
 |---|---|---|
-| `{{{PACKAGE}}}/_test/README.md` | how to run tests | |
-| `{{{PACKAGE}}}/_test/conftest.py` | cache location from env | |
-| `{{{PACKAGE}}}/_test/test_*.py` | tests | fast unless marked `network` |
-| `{{{PACKAGE}}}/_validate/README.md` | validation question, inputs, procedure, results | slow; run by hand |
+| `east/_test/README.md` | how to run tests | |
+| `east/_test/conftest.py` | cache location from env | |
+| `east/_test/test_*.py` | tests | synthetic, no network, seconds |
+| `east/_validate/README.md` | checks made on the full model, results | run by hand |
 
 ## Data
 
-None yet. When the package checks in data, add a table here with each file or
-glob, whether it is curated or generated (and by which script), and its size.
+| Path | Purpose | Notes |
+|---|---|---|
+| `east/data/README.md` | source of the county boundaries | |
+| `east/data/LICENSE.md` | license of the county boundaries | |
+| `east/data/counties-10m.json` | county polygons (TopoJSON) | source file, 842 kB; don't read |
 
 ## Repository
 
@@ -51,6 +62,7 @@ glob, whether it is curated or generated (and by which script), and its size.
 | `DESIGN.md` | package design | |
 | `MANIFEST.md` | this file | |
 | `CONTRIBUTING.md` | contributor guide | approved-issue rule |
+| `RELEASE.md` | release process | |
 | `TODO.md` | roadmap | |
 | `pyproject.toml` | packaging | version here |
 | `requirements.txt` | dependencies | |
@@ -59,10 +71,10 @@ glob, whether it is curated or generated (and by which script), and its size.
 | `COPYRIGHT.md` | copyright notice | |
 | `.gitignore` | | |
 | `.gitattributes` | | |
-| `{{{PACKAGE}}}/.gitignore` | generated-output ignores | |
-| `.github/workflows/*.yaml` | CI: tests, docs, approved-issue check | |
+| `east/.gitignore` | generated-output ignores | |
+| `.github/workflows/*.yaml` | CI: tests, docs, approved-issue check, issue assignment | |
 | `.github/check_manifest.py` | checks this file | |
 
 ## Don't read
 
-`docs/` (generated), `.venv/`, caches, `**/__marimo__/` session files, data files over ~1 MB.
+`docs/` (generated), `.venv/`, caches, `east/data/counties-10m.json`.

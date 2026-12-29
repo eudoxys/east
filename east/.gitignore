@@ -1,0 +1,4 @@
+# east/.gitignore: generated output that must never be committed
+.cache*
+*_errors.csv
+tests/
