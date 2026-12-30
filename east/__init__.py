@@ -4,20 +4,37 @@ Syntax
 ------
 
     east build [-h] [--version] [-d] [-w] [-t TIME] [-o FOLDER]
+    east arras [-h] [--version] [-d] [-w] -m MONTH [-r ROOT] [-n NAME] [-b BUSES]
+               [--storage] [--overwrite]
 
 Positional arguments
 --------------------
 
   - `build`: build the model, print its summary, and write its files
 
+  - `arras`: save a month of 2018 as an Arras Energy project, for CVXOPF and
+    QSTS (see `east.arras`), and print its path
+
 Optional arguments
 ------------------
+
+  - `-b|--buses`: number of buses of the Arras project (default 500)
 
   - `-d|--debug`: enable debug logging and traceback on exceptions
 
   - `-h|--help`: show this help message and exit
 
+  - `-m|--month`: month of 2018, 1 to 12 (required by `arras`)
+
+  - `-n|--name`: name of the Arras project (default `east_2018_MM`)
+
   - `-o|--output`: output folder (default `east_2018`)
+
+  - `--overwrite`: replace the models and data of an existing Arras project
+
+  - `-r|--root`: folder of the Arras projects (default `~/arras-projects`)
+
+  - `--storage`: put storage in service in the CVXOPF model
 
   - `-t|--time`: UTC hour of 2018 (default is the hour of the highest load)
 
@@ -31,6 +48,9 @@ Description
 `east` models the US part of the Eastern Interconnection at 100 kV and above,
 from the power line and power plant catalogs of the Eudoxys data archive and
 the county loads of https://www.eudoxys.com/loads.
+
+How the model was made from the original data sources is described in
+[`east/README.md`](https://github.com/eudoxys/east/blob/main/east/README.md).
 
 Given an hour of 2018, `east.model.Model` returns a network with an AC power
 flow solution that is expected to satisfy:
@@ -98,6 +118,8 @@ flowchart LR
     loads --> demand --> attach
     network --> attach --> dispatch[DC dispatch] --> powerflow[AC power flow] --> Model
     Model --> case[PYPOWER case and tables]
+    attach --> arras[Arras project of a month]
+    eia[(EIA Forms 923 and 930)] --> arras
 ```
 
 Citation

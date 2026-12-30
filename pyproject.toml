@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.package-data]
 # list every file pattern the package reads at run time
-east = ["*.py","data/*"]
+east = ["*.py","README.md","data/*"]
 
 [tool.setuptools.dynamic]
 dependencies = {file=["requirements.txt"]}

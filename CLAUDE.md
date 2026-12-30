@@ -23,7 +23,8 @@ power flow solution and a PYPOWER case.
   decisions; ask before departing from one.
 
 Sibling Eudoxys dependencies: `cache` (catalog downloads), `fips` (county
-index and `SYSTEM`), `loads` (county loads), `geohash` (case `geodata`).
+index and `SYSTEM`), `loads` (county loads), `geohash` (case `geodata`), `eia`
+and `generation` (hourly wind, solar, and hydro of Arras projects).
 
 ## Core conventions
 
@@ -53,13 +54,16 @@ slow the first time (see README).
 ## Known rough edges (don't "fix" silently; mention or ask)
 
 - `east.demand.corrected` works around eudoxys/loads#89. Remove it when `loads`
-  and its archived files are corrected.
+  and its archived files are corrected. (`loads` is corrected since 2026-12-27;
+  the change of version is pending because it also adds loads.)
 - The AC power flow needs the angles stored in the case as its starting point.
   From a flat start PYPOWER fails, and other solvers can reach another solution.
 
 ## Working rules
 
 - Don't commit model output or downloaded catalogs.
+- `east/README.md` is the record of the sources and steps, with counts. Update it
+  when a source, a step, or a count changes.
 - When a column, constant, or decision changes, update the docstrings,
   `README.md`, and `DESIGN.md`.
 - Update `MANIFEST.md` when adding, moving, or deleting files.

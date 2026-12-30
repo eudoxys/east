@@ -33,3 +33,10 @@ test_powerflow.py
 
 On a four-bus ring: the dispatch, load shedding, the AC power flow with
 compensation (power balance, voltage band, MVAr limits), and the case file.
+
+test_arras.py
+-------------
+
+On six substations in three pairs, for six hours and with no EIA downloads: the
+reduction, the hourly dispatch, both models and their time series, and the
+rules for project names and existing projects.

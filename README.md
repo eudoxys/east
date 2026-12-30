@@ -11,9 +11,15 @@ the county loads of [`loads`](https://github.com/eudoxys/loads). It finds a
 least-cost dispatch for any hour of 2018, solves the AC power flow, and writes
 a PYPOWER case that opens in [`pptools`](https://github.com/eudoxys/pptools).
 
+It also saves a month of 2018 as an
+[Arras Energy](https://github.com/arras-energy/arras) project, on a network
+reduced to 500 buses, ready for CVXOPF and QSTS.
+
 The catalogs have no impedances, ratings, transformers, or shunts, so the model
 uses typical values and sizes its own shunts. See
-[DESIGN.md](DESIGN.md) for the assumptions.
+[DESIGN.md](DESIGN.md) for the assumptions, and
+[east/README.md](east/README.md) for how the model was made from the original
+data sources.
 
 # Documentation
 
@@ -90,6 +96,18 @@ This takes about five minutes, writes the case and tables to `peak`, and prints
 Use `-t` for another hour (UTC), e.g.,
 
     east build -t "2018-06-29 21:00" -o summer
+
+## Arras project
+
+Save July 2018 as the project `~/arras-projects/east_2018_07` and open it:
+
+    east arras --month 7
+    ulimit -n 4096
+    arras east_2018_07
+
+The first command takes about five minutes. The `ulimit` command is needed on
+macOS, because QSTS opens about 1,000 files. The project opens on the CVXOPF
+model; the QSTS model is `east_2018_07_qsts.glm`. See `east.arras`.
 
 ## Python
 
