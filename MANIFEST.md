@@ -34,6 +34,8 @@ Update this file in the same PR that adds, moves, or deletes a file.
 | `east/attach.py` | plants and county load shares | tested by `_test/test_network.py` |
 | `east/dispatch.py` | least-cost DC dispatch | tested by `_test/test_powerflow.py` |
 | `east/powerflow.py` | AC power flow, reactive compensation | tested by `_test/test_powerflow.py` |
+| `east/arras.py` | Arras project of a month: high-voltage network, hourly dispatch, CVXOPF and QSTS models | tested by `_test/test_arras.py` |
+| `east/README.md` | how the model was made, from the original sources | copied into each project; packaged |
 | `east/case.py` | PYPOWER case file | tested by `_test/test_powerflow.py` |
 
 ## Tests and validation

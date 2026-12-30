@@ -6,6 +6,8 @@ scipy
 shapely
 
 cache @ git+https://github.com/eudoxys/cache
+eia @ git+https://github.com/eudoxys/eia
 fips @ git+https://github.com/eudoxys/fips
+generation @ git+https://github.com/eudoxys/generation
 geohash @ git+https://github.com/eudoxys/geohash
 loads @ git+https://github.com/eudoxys/loads

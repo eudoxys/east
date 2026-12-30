@@ -32,6 +32,30 @@ typical values. Shunts (Bs) are sized by the model, not taken from a catalog."""
 _logger = logging.getLogger(__file__)
 
 
+def assemble():
+    """Network, plants, county loads, and load shares, before any solution
+
+    Returns
+    -------
+
+      - `dict`: `nodes`, `buses`, `branches`, `generators` (each with its
+        `bus`), `shares` (of county loads at buses), `hourly` (2018 load of
+        each county in the model, MW), and `excluded` (Texas counties whose
+        load is taken to be on ERCOT)
+    """
+    table = counties()
+    nodes, lines, plants, outside = network(table)
+    buses, branches = split_voltages(nodes, lines)
+    gens = attach.generators(attach.drop_ercot(plants, nodes, outside), nodes)
+    gens = attach.to_voltage(gens, buses).reset_index(drop=True)
+    east = table[table.SYSTEM == "EAST"]
+    excluded = east.loc[attach.ercot_counties(nodes, outside, east), ["ST", "COUNTY"]]
+    hourly = demand().drop(columns=excluded.index)
+    shares = attach.load_shares(buses, east.drop(excluded.index), hourly.max())
+    return {"nodes": nodes, "buses": buses, "branches": branches, "generators": gens,
+            "shares": shares, "hourly": hourly, "excluded": excluded}
+
+
 class Model:
     """Solved model of the Eastern Interconnection for one hour of 2018
 
@@ -73,16 +97,9 @@ class Model:
 
           - `RuntimeError`: the dispatch or the AC power flow has no solution
         """
-        # pylint: disable=too-many-locals
-        table = counties()
-        nodes, lines, plants, outside = network(table)
-        self.buses, self.branches = split_voltages(nodes, lines)
-        gens = attach.generators(attach.drop_ercot(plants, nodes, outside), nodes)
-        self.generators = attach.to_voltage(gens, self.buses).reset_index(drop=True)
-        east = table[table.SYSTEM == "EAST"]
-        self.excluded = east.loc[attach.ercot_counties(nodes, outside, east), ["ST", "COUNTY"]]
-        hourly = demand().drop(columns=self.excluded.index)
-        self.shares = attach.load_shares(self.buses, east.drop(self.excluded.index), hourly.max())
+        parts = assemble()
+        self.buses, self.branches, self.generators = parts["buses"], parts["branches"], parts["generators"]
+        self.shares, self.excluded, hourly = parts["shares"], parts["excluded"], parts["hourly"]
         self.time = hourly.sum(axis=1).idxmax() if time is None else pd.Timestamp(time, tz="UTC")
         load = (self.shares.fips.map(hourly.loc[self.time])*self.shares.share).groupby(self.shares.bus).sum()
         load = load.reindex(self.buses.index).fillna(0).values
