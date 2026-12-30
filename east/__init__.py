@@ -4,8 +4,8 @@ Syntax
 ------
 
     east build [-h] [--version] [-d] [-w] [-t TIME] [-o FOLDER]
-    east arras [-h] [--version] [-d] [-w] -m MONTH [-r ROOT] [-n NAME] [-b BUSES]
-               [--storage] [--overwrite]
+    east arras [-h] [--version] [-d] [-w] -m MONTH [-r ROOT] [-n NAME] [-k KV]
+               [--share SHARE] [--storage] [--overwrite]
 
 Positional arguments
 --------------------
@@ -18,11 +18,11 @@ Positional arguments
 Optional arguments
 ------------------
 
-  - `-b|--buses`: number of buses of the Arras project (default 500)
-
   - `-d|--debug`: enable debug logging and traceback on exceptions
 
   - `-h|--help`: show this help message and exit
+
+  - `-k|--kv`: lowest voltage of the Arras project, in kV (default 345)
 
   - `-m|--month`: month of 2018, 1 to 12 (required by `arras`)
 
@@ -33,6 +33,9 @@ Optional arguments
   - `--overwrite`: replace the models and data of an existing Arras project
 
   - `-r|--root`: folder of the Arras projects (default `~/arras-projects`)
+
+  - `--share`: least share of an equivalent of lower-voltage lines in the Arras
+    project (default 1/3; see `east.arras`)
 
   - `--storage`: put storage in service in the CVXOPF model
 

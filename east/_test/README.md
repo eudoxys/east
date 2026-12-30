@@ -37,6 +37,6 @@ compensation (power balance, voltage band, MVAr limits), and the case file.
 test_arras.py
 -------------
 
-On six substations in three pairs, for six hours and with no EIA downloads: the
+On three 345 kV substations, each with a 138 kV one, for six hours and with no EIA downloads: the
 reduction, the hourly dispatch, both models and their time series, and the
 rules for project names and existing projects.

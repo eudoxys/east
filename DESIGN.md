@@ -2,7 +2,7 @@
 
 Status: design agreed, 2026-12-22; decisions 3, 9b, 10b, 10c, 11, and 12
 revised or added for AC power flow, 2026-12-22; decisions 13 to 18 added for
-Arras projects, 2026-12-29 (to be reviewed)
+Arras projects, 2026-12-29 and 30 (to be reviewed)
 
 ## Purpose
 
@@ -32,12 +32,12 @@ ERCOT, Canada, and lines below 100 kV.
 | 10c | A bus is given at most half the capacity of its lines in county load, at each county's highest load of the year. The excess goes to the nearest substations with room. Added 2026-12-22: the catalog lists one substation in Kings County NY, and the summer load could not cross its lines. It moves 1.5% of the load, in 48 counties, about 83% of it from New York City and Nassau County. |
 | 11 | Dispatch is least-cost DC, solved twice so that the second pass includes losses. Overloads and load shedding are allowed at a high price, so that data problems show up as numbers and not as failures. The angle across a branch is limited to 30 degrees. |
 | 12 | Reactive compensation is sized by the model: voltage is held at 1 pu everywhere, buses that need little support are released, and the rest get fixed shunts. The final solution holds voltage only at running generators. |
-| 13 | An Arras project holds a reduced network, 500 buses by default, because CVXOPF and QSTS cannot run a month on 29,915 buses (measured, see `east/_validate/README.md`). Substations are grouped by location with weighted k-means, as in PyPSA-Eur. |
-| 14 | A branch of the reduced network has the typical constants of the lines it replaces over 1.25 times the straight distance. Reactances fitted to the flows of one hour were tried and made other hours worse. Impedance is lowered where the angle at the rating would be above 45 degrees: without this, a bus in Montgomery County TX could not be served in January. |
+| 13 | An Arras project holds the buses, lines, and transformers at 345 kV and above, because CVXOPF and QSTS cannot run a month on 29,915 buses (measured, see `east/_validate/README.md`). A first version grouped substations into 500 buses. It was replaced on 2026-12-30 because its branches were not real lines. |
+| 14 | Lower-voltage load and plants move to the kept bus nearest by reactance along the lines. Equivalents of lower-voltage lines are kept if they join separate parts or would carry a third or more of the power between their ends (150). With only those that join parts (40), flows were worse and an hour of July had no solution; with all 1,526, flows are better but the network is no longer mostly real lines. |
 | 15 | Hourly limits of wind, solar, and hydro come from Form 923 energy by plant with the Form 930 hourly shape of its balancing authority. |
 | 16 | A project has two models. CVXOPF reads the PYPOWER case with time series. QSTS plays a dispatch found beforehand through an AC power flow, because the AC optimal power flow of PYPOWER failed in 18 of 21 hours tried. |
 | 17 | `save` solves the AC power flow of all hours before writing, and fails if one has no solution. Storage is out of service by default, because QSTS does not limit its energy. |
-| 18 | The shunts of a project are fixed for the month, at the mean of those needed at its highest and lowest load. Sized at the median load, they left hours of January without a solution. |
+| 18 | Voltage in a project is held by fixed shunts and by adjustable reactive support, sized for the hours of highest and lowest load. With fixed shunts only, the high-voltage network had hours without a solution. |
 
 ## Conventions inherited from sibling packages
 
@@ -57,7 +57,7 @@ east/
   dispatch.py    least-cost DC dispatch
   powerflow.py   AC power flow, reactive compensation
   case.py        PYPOWER case file
-  arras.py       save(month): reduced network, hourly dispatch, Arras project
+  arras.py       save(month): high-voltage network, hourly dispatch, Arras project
   cli.py         east build, east arras
   README.md      how the model was made, from the original sources
   data/          county polygons
@@ -74,9 +74,10 @@ east/
 | Load power factor | 0.98 | `Model.FACTOR` |
 | Generator MVAr limits | +40% / -20% of capacity | `powerflow.QMAX`, `powerflow.QMIN` |
 | Wind and hydro output | catalog capacity factor | `dispatch.available` |
-| Line length in the reduced network | 1.25 times the straight distance | `arras.DETOUR` |
-| Angle across a reduced branch at its rating | at most 45 degrees | `arras.ANGLE` |
+| Least share of an equivalent of lower-voltage lines | 1/3 | `arras.SHARE` |
+| Angle across an equivalent at its rating | at most 45 degrees | `arras.ANGLE` |
 | Rise of marginal cost with output | 20% | `arras.CURVATURE` |
+| Discount for output running in the hour before | 5% of marginal cost | `arras.STAY` |
 | Storage energy and efficiency | by technology | `arras.STORAGE` |
 | Solar output of `Model` | 0 at night, mean catalog capacity factor by day | `Model.SOLAR` |
 

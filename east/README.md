@@ -21,7 +21,7 @@ flowchart TD
     volt --> share
     gen --> Model[6. Model: one hour, all buses]
     share --> Model
-    gen --> red[7. Reduced network]
+    gen --> red[7. High-voltage network]
     share --> red
     red --> series[8. Hours of the month]
     f923[(EIA Forms 923 and 930)] --> series
@@ -114,10 +114,23 @@ an AC power flow is solved.
 
 `east.arras.save(month)` or `east arras --month MONTH` continues from step 5.
 
-**7. Reduced network.** Arras cannot study a month with 29,915 buses in the
-memory of a normal computer, so substations are grouped by location into 500
-buses. Lines between groups are combined into one branch per pair of buses;
-lines within a group disappear. Plants are combined by bus and technology.
+**7. High-voltage network.** Arras cannot study a month with 29,915 buses in the
+memory of a normal computer, so the project keeps the network at 345 kV and
+above, as it is in the full model.
+
+- *Real*: 1,520 buses, 1,894 lines, and 30 transformers.
+- *Moved*: the load and plants at lower voltages go to the kept bus that is
+  nearest along the lines, by reactance. Plants are combined by bus and
+  technology.
+- *Equivalents*: 150 branches stand for lower-voltage lines. Of these, 40 join
+  parts of the network that would be separate, and 110 would carry a third or
+  more of the power between their ends. They are marked `equivalent` in
+  `east_2018_MM_branches.csv`.
+- *Raised ratings*: a few lines beside large loads could not carry them within
+  their assumed rating. It is raised to 1.1 times the highest flow of the month.
+  The branch file has both ratings.
+- *Reactive support*: generators with no real power at about 750 buses hold
+  voltage between the highest and lowest load of the month.
 
 **8. Hours of the month.** All times are UTC, at the beginning of the hour.
 
@@ -145,8 +158,9 @@ stops with an error if one has no solution.
 | `east_2018_MM_players/` | load of each bus and output of its plants, read by the QSTS model |
 | `east_2018_MM_dispatch.csv.gz` | the given dispatch by bus and technology (MW) |
 | `east_2018_MM_hours.csv` | load, losses, voltage range, and limits exceeded, by hour |
-| `east_2018_MM_busmap.csv` | the bus of each substation of the full model |
-| `east_2018_MM_generators.csv` | the reduced generators |
+| `east_2018_MM_branches.csv` | type, length, and ends of each branch: real line, transformer, or equivalent |
+| `east_2018_MM_busmap.csv` | the bus that stands for each bus of the full model |
+| `east_2018_MM_generators.csv` | the generators, by bus and technology |
 | `east_2018_MM_geodata.csv` | location, name, balancing authority, and county of each bus |
 
 ## Assumptions
@@ -154,15 +168,16 @@ stops with an error if one has no solution.
 | Item | Value | Set in |
 |---|---|---|
 | Line impedance, charging, and rating | typical values by voltage | `east.network.LINE` |
-| Line length in the reduced network | 1.25 times the straight distance | `east.arras.DETOUR` |
-| Angle across a reduced branch at its rating | at most 45 degrees | `east.arras.ANGLE` |
+| Least share of an equivalent | 1/3 | `east.arras.SHARE` |
+| Angle across an equivalent at its rating | at most 45 degrees | `east.arras.ANGLE` |
 | Transformer reactance, X/R | 10% on its rating, 30 | `east.network` |
 | Marginal cost | typical values by technology | `east.attach.COST` |
 | Rise of marginal cost with output | 20% | `east.arras.CURVATURE` |
+| Discount for output running in the hour before | 5% of marginal cost | `east.arras.STAY` |
 | Load power factor | 0.98 | `Model.FACTOR` |
 | Generator MVAr limits | +40% and -20% of capacity | `east.powerflow` |
 | Shunts of the full model | what the hour needs to hold voltage | `east.powerflow.compensate` |
-| Shunts of an Arras project | fixed for the month, halfway between the needs of the highest and lowest load | `east.arras.Study` |
+| Shunts and reactive support of an Arras project | sized for the highest and lowest load of the month | `east.arras.Study` |
 | Storage energy and efficiency | by technology; storage is out of service unless asked for | `east.arras.STORAGE` |
 
 ## What to be careful about

@@ -34,36 +34,42 @@ folder of the project:
     arras --run east_2018_07_qsts.glm
 
 which writes the hourly bus voltages and angles (`Vm`, `Va`) and generator
-output (`Pg`, `Qg`) to `outputs`. The run holds about 1,000 player files open,
+output (`Pg`, `Qg`) to `outputs`. The run holds about 2,400 player files open,
 more than the 256 that a macOS terminal allows by default, so give
 
     ulimit -n 4096
 
 in the same terminal before `arras`, with or without the editor.
 
-Reduced network
----------------
+Network
+-------
 
 The project does not hold the full network. With all 29,915 buses, one step of
 CVXOPF needs more than 15 GB of memory, a QSTS run takes more than 10 minutes to
 start, and a month of hourly loads takes about 35 GB to read. `save` therefore
-combines the substations into `BUSES` buses (`buses=` changes it):
+keeps the substations and lines of `KV` and above (`kv=` changes it):
 
- 1. Substations are grouped by location with k-means, weighted by their share of
-    peak load and of generating capacity.
+ 1. Every bus, line, and transformer at 345 kV and above is kept as it is in
+    `east.model.Model`: 1,520 buses, 1,894 lines, and 30 transformers.
 
- 2. Each group is one bus, at the substation nearest the weighted center of the
-    group, whose name it takes.
+ 2. The load and the plants at lower voltages move to the bus that is nearest
+    along the lines, by reactance. Plants of the same technology at a bus become
+    one generator.
 
- 3. The lines that cross between two groups become one branch. Each is given the
-    typical constants of its voltage (`east.network.LINE`) over the distance
-    between the two buses times `DETOUR`, and they are combined in parallel.
-    Its impedance is reduced where the angle at its rating is above `ANGLE`.
-    Ratings add up.
+ 3. The lower-voltage lines between the areas of two buses are combined into an
+    equivalent. An equivalent is kept if it joins parts of the network that are
+    otherwise separate, or would carry `SHARE` or more of the power sent from
+    one of its buses to the other (`share=` changes it). There are 150. They are
+    not real lines: `data/east_2018_MM_branches.csv` has the type of each branch,
+    in the order of the branch table and of the names in the QSTS model.
 
- 4. Plants of the same technology at a bus become one generator.
+ 4. A few lines beside large loads cannot carry them within their rating. Their
+    rating is raised to 1.1 times the highest flow, because CVXOPF has no
+    solution otherwise. `data/east_2018_MM_branches.csv` has both ratings.
 
-This is the network clustering of PyPSA-Eur (Hoersch and Brown, 2017).
+ 5. Reactive support is added to the generator table, as generators with no
+    real power (technology `support`). It stands for the switched shunts and
+    condensers that hold voltage between the highest and lowest load.
 
 Time series
 -----------
@@ -81,8 +87,10 @@ The model has three hourly series, in UTC, for every hour of the month:
     Form 923 data runs at its catalog capacity factor.
 
 The QSTS model does not read these series. Its players, one file per bus in
-`data/east_2018_MM_players`, hold the load of the bus and the output of its
-plants. Plants are combined into one generator per bus, to keep the number of
+`data/east_2018_MM_players`, hold the load of the bus, the output of its
+plants, and the voltage angle to start each solution from. Without this angle,
+the solver starts from the hour before and can fail when the dispatch changes.
+Plants are combined into one generator per bus, to keep the number of
 open files down; `data/east_2018_MM_dispatch.csv.gz` has the output by
 technology.
 
@@ -104,12 +112,12 @@ Expected results
 Caveats
 -------
 
-  - CVXOPF needs memory in proportion to the hours in its window: 9 GB for a
-    week with `CVXOPF-DC`. A month in one window needs more than most computers
+  - CVXOPF needs memory in proportion to the hours in its window: 7.5 GB for
+    three days with `CVXOPF-DC`, the longest window tried. A month in one window needs more than most computers
     have. `CVXOPF-AC` was tried for one hour only.
 
   - Do not run QSTS on the `.py` model. It would solve an AC optimal power flow
-    each hour with PYPOWER, which fails in most hours of this network although
+    each hour with PYPOWER, which failed in most hours tried on an earlier network although
     a solution exists. The project makes such a run stop at the first failure;
     by default Arras Energy goes on with invalid results.
 
@@ -122,8 +130,9 @@ Caveats
     limits. `data/east_2018_MM_hours.csv` counts, for each hour, the buses and
     branches outside their limits.
 
-  - Flows between groups agree only approximately with the full model (see
-    `east/_validate/README.md`), and flows and voltages inside a group are lost.
+  - Line flows agree only approximately with the full model (see
+    `east/_validate/README.md`), and nothing below `KV` can be studied. Where
+    there are few high-voltage lines, load and plants move the farthest.
 
   - `Pmax` of wind, solar, and hydro is what the plants generated, so any
     curtailment in 2018 is already taken out.
@@ -133,17 +142,14 @@ Caveats
     `storage=True` to put it in service. Its energy capacity is assumed
     (`STORAGE`).
 
-  - Shunts are fixed for the month, halfway between what the hours of highest
-    and lowest load need. In a real network many would be switched.
+  - The load rises by about 100 GW at 05:00 UTC on January 1, the start of the
+    year in Eastern time. The hours before it are probably filled from the end of
+    December. Leave out the first six hours of January.
+
+  - Shunts and the range of the reactive support are sized for the hours of
+    highest and lowest load. Other hours can need more.
 
   - All other plants are available in every hour: there are no outages.
-
-References
-----------
-
-  - J. Hoersch and T. Brown, "The role of spatial scale in joint optimisations of
-    generation and transmission for European highly renewable scenarios",
-    EEM 2017. https://doi.org/10.1109/EEM.2017.7982024
 """
 
 import datetime
@@ -157,7 +163,7 @@ import shutil
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from sklearn.cluster import KMeans
+from scipy.sparse.csgraph import connected_components, dijkstra
 
 from eia import Form923, Form930Fuel
 from generation.category import allocate
@@ -170,21 +176,22 @@ from east.catalog import km_between
 from east.demand import YEAR
 from east.dispatch import dispatch, dispatch_with_losses
 from east.model import Model, assemble
-from east.network import BASE_MVA, constants
+from east.network import BASE_MVA
 from east.powerflow import QMAX, QMIN
 
 ROOT = os.path.join("~", "arras-projects")
 """Default folder of Arras projects"""
 
-BUSES = 500
-"""Default number of buses"""
+KV = 345.0
+"""Default lowest voltage of the network (kV)"""
 
-DETOUR = 1.25
-"""Line length over straight distance (ASSUMPTION, as in PyPSA-Eur)"""
+SHARE = 1/3
+"""An equivalent of lower-voltage lines is kept if it would carry this share of
+the power between its ends (ASSUMPTION)"""
 
 ANGLE = 45.0
-"""A branch carries its rating with at most this angle across it (degrees,
-ASSUMPTION). The real lines are shorter than the distance between two groups."""
+"""An equivalent carries its rating with at most this angle across it (degrees,
+ASSUMPTION)"""
 
 RENEWABLE = ("wind", "solar", "hydro")
 """Technologies whose hourly limit is in the `generation` series"""
@@ -199,6 +206,23 @@ aging costs are those of the models in arras-energy/arras-models)"""
 CURVATURE = 0.2
 """Rise of marginal cost from half to full output is half this fraction
 (ASSUMPTION, as in arras-energy/arras-models): c2 = CURVATURE c1/(2 Pmax)"""
+
+SUPPORT = "support"
+"""Technology of adjustable reactive support (switched shunts, condensers)"""
+
+SUPPORT_MVAR = 15.0
+"""Smallest range of reactive support (MVAr)"""
+
+OVERLOAD, SHED = 4000.0, 20000.0
+"""Prices of exceeding a rating and of shedding load in the dispatch ($/MWh):
+high enough that either happens only if nothing else can serve the load"""
+
+ROOM = 1.1
+"""A rating that has to be exceeded is raised to this times the highest flow"""
+
+STAY = 0.05
+"""Marginal cost is this fraction lower for output that was running in the hour
+before (ASSUMPTION). Without it, output jumps between plants of equal cost."""
 
 ROUNDS = 20
 """Most rounds of sharing losses, and of dispatching an hour again"""
@@ -223,56 +247,71 @@ def hours(month):
 #
 # Network
 #
-def cluster(buses, generators, load, number):
-    """Group the nodes into NUMBER buses
+def backbone(buses, branches, kv=KV):
+    """Bus of the reduced network (from 0) that stands for each full-model bus
 
-    LOAD is the load of each bus (MW). Returns the group (from 0) of each node.
+    Buses at KV and above stand for themselves. Every other bus goes to the one
+    of these that is nearest to it along the lines, by reactance. Also returns
+    that reactance (pu) and the row of each kept bus.
     """
-    nodes = buses.groupby("node").agg(lat=("lat", "first"), lon=("lon", "first"))
-    if not 2 <= number <= len(nodes):
-        raise ValueError(f"number of buses must be 2 to {len(nodes)}, not {number}")
-    peak = pd.Series(np.asarray(load), index=buses.index).groupby(buses.node).sum()
-    cap = generators.groupby(buses.node[generators.bus].values).Pmax_MW.sum().reindex(nodes.index).fillna(0)
-    weight = peak/peak.sum()+cap/cap.sum()
-    weight += 1e-3*weight.mean()  # every node counts for something
-    fit = KMeans(number, n_init=2, random_state=0).fit(xyz(nodes.lon, nodes.lat), sample_weight=weight)
-    return pd.DataFrame({"group": fit.labels_, "weight": weight}, index=nodes.index)
+    keep = np.flatnonzero(buses.base_kV.values >= kv)
+    if len(keep) < 2:
+        raise ValueError(f"the network has {len(keep)} buses at {kv} kV and above, and needs 2 or more")
+    f, t = branches.from_bus.values-1, branches.to_bus.values-1
+    pair = pd.DataFrame({"a": np.minimum(f, t), "b": np.maximum(f, t), "x": np.maximum(branches.x_pu.values, 1e-7)})
+    pair = pair.groupby(["a", "b"]).x.min().reset_index()
+    graph = sp.csr_matrix((pair.x, (pair.a, pair.b)), (len(buses), len(buses)))
+    far, _, source = dijkstra(graph, directed=False, indices=keep, min_only=True, return_predecessors=True)
+    if not np.isfinite(far).all():
+        raise ValueError(f"{(~np.isfinite(far)).sum()} buses are not connected to a bus at {kv} kV and above")
+    return np.searchsorted(keep, source), far, keep
 
 
-def reduce_buses(buses, groups):
-    """One bus per group, at the substation nearest its weighted center"""
-    nodes = buses.groupby("node").agg(name=("name", "first"), kind=("kind", "first"), lat=("lat", "first"), lon=("lon", "first"),
-                                      fips=("fips", "first"), ST=("ST", "first"), COUNTY=("COUNTY", "first"),
-                                      base_kV=("base_kV", "max")).join(groups)
-    rows = []
-    for _, g in nodes.groupby("group"):
-        p, w = xyz(g.lon, g.lat), g.weight.values[:, None]
-        far = np.linalg.norm(p-(p*w).sum(0)/w.sum(), axis=1)+1e6*(g.kind != "substation").values
-        center = g.iloc[int(np.argmin(far))]
-        rows.append({**center[["name", "lat", "lon", "fips", "ST", "COUNTY"]], "base_kV": g.base_kV.max(), "nodes": len(g)})
-    return pd.DataFrame(rows, index=pd.Index(range(1, len(rows)+1), name="bus"))
+def reduce_buses(buses, group, keep):
+    """The kept buses, numbered from 1; `nodes` is the substations each stands for"""
+    out = buses.iloc[keep][["name", "lat", "lon", "fips", "ST", "COUNTY", "base_kV"]].copy()
+    out.index = pd.Index(range(1, len(keep)+1), name="bus")
+    out["nodes"] = pd.Series(buses.node.values).groupby(group).nunique().reindex(range(len(keep))).values
+    return out
 
 
-def reduce_branches(branches, group, buses):
-    """One branch per pair of buses, from the lines that cross between them
+def reduce_branches(branches, group, far, buses, share=SHARE):
+    """The lines and transformers between kept buses, and equivalents of the rest
 
-    GROUP is the group (from 0) of each full-model bus, in order.
+    An equivalent stands for the lower-voltage lines between the areas of two
+    buses. It is kept if it joins separate parts of the network, or if it would
+    carry SHARE or more of the power sent from one of its buses to the other.
+    GROUP and FAR are from `backbone`.
     """
-    f, t = group[branches.from_bus.values-1], group[branches.to_bus.values-1]
-    cross = (f != t) & (branches.type == "line").values
-    e = branches[cross].assign(a=np.minimum(f, t)[cross]+1, b=np.maximum(f, t)[cross]+1)
-    km = DETOUR*km_between(buses.lon[e.a].values, buses.lat[e.a].values, buses.lon[e.b].values, buses.lat[e.b].values)
-    km = np.maximum(km, 1.0)
-    r, x, c, _ = np.array([constants(v) for v in e.kV]).T
-    z = e.kV.values**2/BASE_MVA
-    n = e.circuits.values
-    e = e.assign(y=n/((r+1j*x)*km/z), b_pu=c*1e-6*km*z*n, km=km)
-    out = e.groupby(["a", "b"]).agg(y=("y", "sum"), b_pu=("b_pu", "sum"), rate_MVA=("rate_MVA", "sum"),
-                                    km=("km", "first"), lines=("y", "size"), kV=("kV", "max")).reset_index()
-    z = (1/out.y).values
-    z = z*np.minimum(1, BASE_MVA*np.radians(ANGLE)/out.rate_MVA.values/z.imag)
-    out = out.assign(r_pu=z.real, x_pu=z.imag)
-    return out.rename(columns={"a": "from_bus", "b": "to_bus"}).drop(columns="y")
+    # pylint: disable=too-many-locals
+    f, t, n = branches.from_bus.values-1, branches.to_bus.values-1, len(buses)
+    real = (far[f] == 0) & (far[t] == 0)
+    out = branches[real].assign(from_bus=group[f[real]]+1, to_bus=group[t[real]]+1)
+    other = ~real & (group[f] != group[t])
+    e = branches[other]
+    e = e.assign(a=np.minimum(group[f], group[t])[other], b=np.maximum(group[f], group[t])[other],
+                 y=1/(e.r_pu+1j*(e.x_pu+far[f[other]]+far[t[other]])))
+    e = e.groupby(["a", "b"]).agg(y=("y", "sum"), rate_MVA=("rate_MVA", "sum"), kV=("kV", "max"),
+                                  circuits=("circuits", "sum")).reset_index()
+    z = (1/e.y).values
+    z = z*np.minimum(1, BASE_MVA*np.radians(ANGLE)/e.rate_MVA.values/np.maximum(z.imag, 1e-9))
+    lat, lon = buses.lat.values, buses.lon.values
+    e = e.assign(r_pu=z.real, x_pu=z.imag, b_pu=0.0, km=km_between(lon[e.a], lat[e.a], lon[e.b], lat[e.b]), type="equivalent")
+    ends = out.from_bus.values-1, out.to_bus.values-1
+    part = connected_components(sp.csr_matrix((np.ones(len(out)), ends), (n, n)), directed=False)[1]
+    keep = part[e.a] != part[e.b]
+    # reactance between the ends of each equivalent through the rest of the network
+    f, t = np.append(ends[0], e.a[keep]), np.append(ends[1], e.b[keep])
+    y = 1/np.append(out.x_pu, e.x_pu[keep])
+    lap = np.zeros((n, n))
+    for i, j, sign in ((f, f, 1), (t, t, 1), (f, t, -1), (t, f, -1)):
+        np.add.at(lap, (i, j), sign*y)
+    inverse = np.zeros((n, n))
+    inverse[1:, 1:] = np.linalg.inv(lap[1:, 1:])
+    rest = inverse[e.a, e.a]+inverse[e.b, e.b]-2*inverse[e.a, e.b]
+    e = e[keep | (rest/(rest+e.x_pu.values) >= share)]
+    e = e.assign(from_bus=e.a+1, to_bus=e.b+1)
+    return pd.concat([out, e], ignore_index=True)[branches.columns]
 
 
 def technology(generators):
@@ -412,9 +451,11 @@ class Study:
     """
     # pylint: disable=too-many-instance-attributes
 
-    def __init__(self, month, buses=BUSES, parts=None):
+    def __init__(self, month, kv=KV, parts=None, share=SHARE):
         """Reduce the network and prepare the time series of a month of 2018
 
+        KV is the lowest voltage of the network, and SHARE selects the
+        equivalents of lower-voltage lines (see `reduce_branches`).
         PARTS is the result of `east.model.assemble`, to make several studies
         without repeating it.
         """
@@ -424,21 +465,18 @@ class Study:
         full, plants, shares, hourly = parts["buses"], parts["generators"], parts["shares"], parts["hourly"]
         weights = shares.pivot_table(index="bus", columns="fips", values="share", aggfunc="sum", fill_value=0.0)
         weights = weights.reindex(index=full.index, columns=hourly.columns, fill_value=0.0)
-        peak = weights.values@hourly.loc[hourly.sum(axis=1).idxmax()].values
-        groups = cluster(full, plants, peak, buses)
-        group = groups.group[full.node].values
-        self.buses = reduce_buses(full, groups)
-        self.branches = reduce_branches(parts["branches"], group, self.buses)
+        group, far, keep = backbone(full, parts["branches"], kv)
+        self.buses = reduce_buses(full, group, keep)
+        self.branches = reduce_branches(parts["branches"], group, far, self.buses, share)
         self.generators, row = reduce_generators(plants, group)
-        combine = np.zeros((buses, len(full)))
+        combine = np.zeros((len(keep), len(full)))
         combine[group, np.arange(len(full))] = 1
         self.load = hourly.loc[self.times].values@(combine@weights.values).T
         output, self.source = renewable(plants, self.times)
         self.limit = np.zeros((len(self.times), len(self.generators)))
         np.add.at(self.limit.T, row, output.T)
-        self.buses["BA"] = authorities(plants, group, buses, self.buses, self.times)
-        first = full.groupby("node").first()
-        self.busmap = first[["name", "lat", "lon"]].assign(bus=groups.group+1)
+        self.buses["BA"] = authorities(plants, group, len(keep), self.buses, self.times)
+        self.busmap = full[["name", "base_kV", "lat", "lon"]].assign(bus=group+1).rename_axis("full_bus")
         self._solve()
         self._schedule()
 
@@ -449,15 +487,24 @@ class Study:
         return np.where(g.tech.isin(RENEWABLE), self.limit[hour], fixed)
 
     def _solve(self):
-        """Size the shunts, and solve the hour nearest the median load
+        """Size the shunts and the adjustable reactive support of each bus
 
-        A shunt is the mean of those needed at the highest and the lowest load
-        of the month, because it is fixed for all hours.
+        The shunt is halfway between those needed at the highest and at the
+        lowest load of the month. Where these differ by SUPPORT_MVAR or more, a
+        `support` generator with no real power covers the range between them.
         """
         order = np.argsort(self.load.sum(axis=1))
         self.solved = self.times[order[len(order)//2]]
-        sized = [self._compensate(h)[0]["shunt"] for h in (order[-1], order[0])]
-        self.buses["shunt_MVAr"] = np.mean(sized, axis=0)
+        sized = np.array([self._compensate(h)[0]["shunt"] for h in (order[-1], order[0])])
+        reach = np.abs(sized[0]-sized[1])/2
+        at = np.flatnonzero(2*reach >= SUPPORT_MVAR)
+        self.buses["shunt_MVAr"] = sized.mean(axis=0)
+        g = self.generators
+        g = g.assign(Qmax_MVAr=QMAX*g.Pmax_MW, Qmin_MVAr=-QMIN*g.Pmax_MW)
+        extra = pd.DataFrame({"bus": at+1, "tech": SUPPORT, "Pmax_MW": 0.0, "plants": 0, "cost": 0.0,
+                              "Qmax_MVAr": reach[at], "Qmin_MVAr": -reach[at]})
+        self.generators = pd.concat([g, extra], ignore_index=True)
+        self.limit = np.hstack([self.limit, np.zeros((len(self.times), len(extra)))])
 
     def _compensate(self, hour):
         """Solution of an hour with shunts of its own, and its reference bus"""
@@ -470,7 +517,8 @@ class Study:
     def _schedule(self):
         """Dispatch every hour and check it with an AC power flow
 
-        Voltage is held at 1 pu at every bus with a generator in service. An
+        Voltage is held at 1 pu at every bus with a generator or reactive
+        support in service. An
         hour is dispatched with the losses of the last solution added to its
         load. What is left is shared among the running generators or, if they
         have no room for it, the hour is dispatched again.
@@ -484,8 +532,11 @@ class Study:
         ybus, yf, yt = powerflow.admittance(br, n)
         ybus = ybus+sp.diags(1j*self.buses.shunt_MVAr.values/BASE_MVA)
         q = np.tan(np.arccos(Model.FACTOR))
-        cap = np.bincount(bus, np.where(g.tech.isin(STORAGE), 0, g.Pmax_MW), n)
-        loss, self.schedule, rows, volts, vars_ = np.zeros(n), np.zeros((len(self.times), len(g))), [], [], []
+        on = ~g.tech.isin(STORAGE).values
+        most, least = (np.bincount(bus, np.where(on, g[c], 0), n) for c in ("Qmax_MVAr", "Qmin_MVAr"))
+        *_, loss = dispatch_with_losses(self.buses, br, g, self.load[0], self.available(0))
+        self.schedule, rows, volts, vars_ = np.zeros((len(self.times), len(g))), [], [], []
+        highest = np.zeros(len(br))
 
         def balance(pg, v, load, ready, time):
             """Share what the reference bus would have to make up"""
@@ -506,8 +557,10 @@ class Study:
 
         for h, time in enumerate(self.times):
             load, ready = self.load[h], self.available(h)
+            before = self.schedule[h-1]/np.maximum(g.Pmax_MW.values, 1e-9) if h else np.zeros(len(g))
+            offers = g.assign(cost=g.cost*(1-STAY*before))
             for _ in range(ROUNDS):
-                theta, _, pg, shed = dispatch(self.buses, br, g, load+loss, ready)
+                theta, sent, pg, shed = dispatch(self.buses, br, offers, load+loss, ready, overload=OVERLOAD, shed=SHED)
                 pg = np.where(pg < powerflow.RUNNING_MW, 0.0, pg)
                 pg, v, qg, flow, done = balance(pg, np.exp(1j*(theta-theta[slack])), load, ready, time)
                 half = np.maximum((flow[0]+flow[1]).real, 0)/2
@@ -517,16 +570,21 @@ class Study:
             else:
                 raise RuntimeError(f"the generators of {time} cannot supply its load and losses")
             self.schedule[h] = pg
+            highest = np.maximum(highest, np.abs(sent))
             volts.append(v)
             vars_.append(qg)
             rows.append((time, load.sum(), pg.sum(), loss.sum(), shed, np.abs(v).min(), np.abs(v).max(),
                          int(((np.abs(v) < VMIN) | (np.abs(v) > VMAX)).sum()),
                          int((np.maximum(np.abs(flow[0]), np.abs(flow[1])) > br.rate_MVA+1).sum()),
-                         int(((cap > 0) & ((qg > QMAX*cap+1) | (qg < -QMIN*cap-1))).sum())))
+                         int(((most > 0) & ((qg > most+1) | (qg < least-1))).sum())))
         self.hours = pd.DataFrame(rows, columns=["timestamp", "load_MW", "generation_MW", "losses_MW", "shed_MW", "Vm_min_pu",
                                                  "Vm_max_pu", "buses_outside_voltage_limits", "branches_over_rating", "buses_over_MVAr_limit"]).set_index("timestamp")
+        # CVXOPF does not allow overloads, so a rating that the load needs exceeded is raised
+        self.branches = br.assign(catalog_MVA=br.rate_MVA,
+                                  rate_MVA=np.where(highest > br.rate_MVA+1, np.ceil(ROOM*highest), br.rate_MVA))
+        self.angle = np.degrees(np.angle(volts))
         base = self.times.get_loc(self.solved)
-        part = np.where(g.tech.isin(STORAGE), 0, g.Pmax_MW)/np.maximum(cap[bus], 1e-9)
+        part = np.where(on, g.Qmax_MVAr, 0)/np.maximum(most[bus], 1e-9)
         self.buses = self.buses.assign(load_MW=self.load[base], Vm_pu=np.abs(volts[base]), Va_deg=np.degrees(np.angle(volts[base])))
         self.generators = g.assign(Pg_MW=self.schedule[base], Qg_MVAr=vars_[base][bus]*part)
 
@@ -566,11 +624,11 @@ class Study:
         cap = b.index.map(g[on].groupby("bus").Pmax_MW.sum()).fillna(0).values
         bus = [(i, k, p, p*q, 0, s, a, vm, va, kv, 1, VMAX, VMIN) for i, k, p, s, a, vm, va, kv in
                zip(b.index, kinds, b.load_MW, b.shunt_MVAr, area, b.Vm_pu, b.Va_deg, b.base_kV)]
-        gen = [(r.bus, r.Pg_MW, r.Qg_MVAr, QMAX*r.Pmax_MW, -QMIN*r.Pmax_MW, b.Vm_pu[r.bus], 100, int(s), r.Pmax_MW, 0)+(0,)*11
+        gen = [(r.bus, r.Pg_MW, r.Qg_MVAr, r.Qmax_MVAr, r.Qmin_MVAr, b.Vm_pu[r.bus], 100, int(s), r.Pmax_MW, 0)+(0,)*11
                for r, s in zip(g.itertuples(), on)]
         branch = [(r.from_bus, r.to_bus, r.r_pu, r.x_pu, r.b_pu, r.rate_MVA, r.rate_MVA, r.rate_MVA, 0, 0, 1, -360, 360)
                   for r in self.branches.itertuples()]
-        cost = [(2, 0, 0, 3, CURVATURE*r.cost/(2*r.Pmax_MW), r.cost, 0) for r in g.itertuples()]
+        cost = [(2, 0, 0, 3, CURVATURE*r.cost/(2*max(r.Pmax_MW, 1e-9)), r.cost, 0) for r in g.itertuples()]
         ref = [(i+1, int(b.index[(area == i+1).values][np.argmax(cap[(area == i+1).values])])) for i in range(len(names))]
         return {"bus": bus, "gen": gen, "branch": branch, "gencost": cost, "storage": self.storage(storage), "areas": ref}, names
 
@@ -630,7 +688,7 @@ def qsts_text(study, name):
     """
     g, b = study.generators, study.buses
     on = ~g.tech.isin(STORAGE)
-    cap = g[on].groupby("bus").Pmax_MW.sum()
+    cap = g[on].groupby("bus")[["Pmax_MW", "Qmax_MVAr", "Qmin_MVAr"]].sum()
     stamp = "%Y-%m-%d %H:%M:%S"
     first, q = study.schedule[0], np.tan(np.arccos(Model.FACTOR))
     out = [f"""// {name}: Eastern Interconnection, {len(b)} buses, {study.times[0]:%B %Y} (written by eudoxys/east)
@@ -664,7 +722,7 @@ module tape;
     S {load:.4f}+{load*q:.4f}j MVA;
     area 1;
     Vm 1 pu.kV;
-    Va {r.Va_deg:.4f} deg;
+    Va {study.angle[0, i-1]:.4f} deg;
     baseKV {r.base_kV:g} kV;
     zone 1;
     Vmax {VMAX} pu.kV;
@@ -689,8 +747,8 @@ module tape;
 }}
 """)
     output = np.bincount(g.bus.values, first, len(b)+1)
-    for i, p in cap.items():
-        player = "" if i-1 == study.slack else f"""
+    for i, p, most, least in cap.itertuples():
+        player = "" if i-1 == study.slack or p == 0 else f"""
     object multiplayer
     {{
         file "../data/{name[:-5]}_players/gen_{i}.csv";
@@ -703,8 +761,8 @@ module tape;
     bus {i};
     Pg {output[i]:.4f} MW;
     Qg 0 MVAr;
-    Qmax {QMAX*p:.4f} MVAr;
-    Qmin {-QMIN*p:.4f} MVAr;
+    Qmax {most:.4f} MVAr;
+    Qmin {least:.4f} MVAr;
     Vg 1 pu.kV;
     mBase 100 MVA;
     status IN_SERVICE;
@@ -715,7 +773,7 @@ module tape;
     for k, r in enumerate(study.branches.itertuples()):
         out.append(f"""object pypower.branch
 {{
-    name "branch_{k+1}";
+    name "{r.type}_{k+1}";
     from "bus_{r.from_bus}";
     to "bus_{r.to_bus}";
     r {r.r_pu:.8g} pu.Ohm;
@@ -744,9 +802,9 @@ def players(study):
     out = {}
     for i in study.buses.index:
         p = study.load[:, i-1]
-        out[f"bus_{i}.csv"] = "timestamp,S[MVA]\n"+"".join(f"{t},{x:.4f}+{x*q:.4f}j\n" for t, x in zip(label, p))
+        out[f"bus_{i}.csv"] = "timestamp,S[MVA],Va[deg]\n"+"".join(f"{t},{x:.4f}+{x*q:.4f}j,{a:.4f}\n" for t, x, a in zip(label, p, study.angle[:, i-1]))
     g = study.generators
-    for i in g.bus[~g.tech.isin(STORAGE)].unique():
+    for i in g.bus[~g.tech.isin([*STORAGE, SUPPORT])].unique():
         if i-1 != study.slack:
             p = study.schedule[:, (g.bus == i).values].sum(axis=1)
             out[f"gen_{i}.csv"] = "timestamp,Pg[MW]\n"+"".join(f"{t},{x:.4f}\n" for t, x in zip(label, p))
@@ -768,7 +826,7 @@ def record(name, study, model):
                                 "pypower": {"enable_opf": "TRUE", "stop_on_failure": "TRUE"}}}}
 
 
-def save(month, root=ROOT, name=None, *, buses=BUSES, storage=False, overwrite=False, study=None):
+def save(month, root=ROOT, name=None, *, kv=KV, share=SHARE, storage=False, overwrite=False, study=None):
     """Save a month of 2018 as an Arras project
 
     Arguments
@@ -780,7 +838,10 @@ def save(month, root=ROOT, name=None, *, buses=BUSES, storage=False, overwrite=F
 
       - `name`: project name (default `east_2018_MM`)
 
-      - `buses`: number of buses of the reduced network
+      - `kv`: lowest voltage of the network (kV)
+
+      - `share`: least share of an equivalent (see Network): 0 keeps all of them,
+        and more than 1 only those that join separate parts
 
       - `storage`: put storage in service (see Caveats)
 
@@ -799,7 +860,7 @@ def save(month, root=ROOT, name=None, *, buses=BUSES, storage=False, overwrite=F
 
       - `FileExistsError`: the project exists and `overwrite` is false
 
-      - `ValueError`: bad `month`, `buses`, or `name`
+      - `ValueError`: bad `month`, `kv`, or `name`
     """
     # pylint: disable=too-many-arguments
     times = hours(month)
@@ -812,7 +873,7 @@ def save(month, root=ROOT, name=None, *, buses=BUSES, storage=False, overwrite=F
             raise FileExistsError(f"'{path}' exists (use overwrite to replace its model and data)")
         if not os.path.isfile(os.path.join(path, "arras-project.json")):
             raise FileExistsError(f"'{path}' is not an Arras project")
-    study = study or Study(month, buses)
+    study = study or Study(month, kv, share=share)
     if study.times[0] != times[0]:
         raise ValueError(f"the study is for {study.times[0]:%B}, not month {month}")
     stem = f"east_{YEAR}_{month:02d}"
@@ -835,6 +896,9 @@ def save(month, root=ROOT, name=None, *, buses=BUSES, storage=False, overwrite=F
                  ).to_csv(os.path.join(data, f"{stem}_dispatch.csv.gz"))
     pd.DataFrame(study.geodata(), columns=["BUS_I", "LAT", "LON"]+GEOTAGS).to_csv(os.path.join(data, f"{stem}_geodata.csv"), index=False)
     study.busmap.round(5).to_csv(os.path.join(data, f"{stem}_busmap.csv"))
+    b = study.buses
+    study.branches.assign(from_name=b.name[study.branches.from_bus].values, to_name=b.name[study.branches.to_bus].values).rename_axis(
+        "branch_i").rename(index=lambda i: i+1).round(6).to_csv(os.path.join(data, f"{stem}_branches.csv"))
     study.generators.assign(gen_i=range(1, len(study.generators)+1)).round(3).set_index("gen_i").to_csv(
         os.path.join(data, f"{stem}_generators.csv"))
     shutil.copy(os.path.join(os.path.dirname(__file__), "README.md"), os.path.join(data, "README.md"))

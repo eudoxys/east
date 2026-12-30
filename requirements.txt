@@ -2,7 +2,6 @@ highspy
 numpy>=2.0
 pandas
 pyarrow
-scikit-learn
 scipy
 shapely
 

@@ -15,13 +15,17 @@ TIMES = pd.date_range("2018-07-01",periods=6,freq="h",tz="UTC")
 
 @pytest.fixture(name="parts")
 def fixture_parts():
-    """Six substations in three close pairs; a coal, a wind, and a storage plant"""
-    index = pd.Index(range(1,7),name="bus")
-    buses = pd.DataFrame({"node":range(1,7),"name":list("ABCDEF"),"kind":"substation","ST":"AL","COUNTY":"Autauga","fips":"01001",
-        "lat":[32.0,32.01,33.0,33.01,32.0,32.01],"lon":[-86.0,-86.0,-86.0,-86.0,-87.0,-87.0],"base_kV":230.0},index=index)
-    ends = [(1,2),(2,3),(1,3),(3,4),(4,5),(5,6),(6,1)]
-    branches = pd.DataFrame({"from_bus":[a for a,_ in ends],"to_bus":[b for _,b in ends],"kV":230.0,"r_pu":.01,"x_pu":.1,"b_pu":.02,
-        "rate_MVA":450.0,"km":100.0,"circuits":1,"type":"line"})
+    """Substations A to C at 345 kV, each with one at 138 kV (a to c), and a remote 345 kV D
+
+    a-b has a low reactance and a-c a high one. D is joined only through c.
+    """
+    index = pd.Index(range(1,8),name="bus")
+    kv = [345.0,345.0,345.0,138.0,138.0,138.0,345.0]
+    buses = pd.DataFrame({"node":range(1,8),"name":list("ABCabcD"),"kind":"substation","ST":"AL","COUNTY":"Autauga","fips":"01001",
+        "lat":[32.0,33.0,32.0,32.1,33.1,32.1,32.5],"lon":[-86.0,-86.0,-87.0,-86.0,-86.0,-87.0,-88.0],"base_kV":kv},index=index)
+    ends = [(1,2,.1),(2,3,.1),(1,3,.1),(1,4,.01),(2,5,.01),(3,6,.01),(4,5,.05),(4,6,5.0),(6,7,.05)]
+    branches = pd.DataFrame({"from_bus":[x[0] for x in ends],"to_bus":[x[1] for x in ends],"kV":138.0,"r_pu":.01,
+        "x_pu":[x[2] for x in ends],"b_pu":.02,"rate_MVA":450.0,"km":100.0,"circuits":1,"type":"line"})
     generators = pd.DataFrame({"bus":[1,3,3],"Pmax_MW":[400.0,100.0,20.0],"group":["coal","wind","storage"],
         "TYPE":"","PLANT_CODE":[1,2,3],"CAP_FACTOR":0.3})
     shares = pd.DataFrame({"bus":[4,5,6],"fips":"01001","share":[0.5,0.3,0.2]})
@@ -36,7 +40,7 @@ def fixture_study(parts,monkeypatch):
     monkeypatch.setattr(arras,"hours",lambda month: TIMES)
     monkeypatch.setattr(arras,"renewable",lambda plants,times: (wind,np.array(["","test",""])))
     monkeypatch.setattr(arras,"authorities",lambda plants,group,number,buses,times: pd.Series("TVA",index=buses.index))
-    return arras.Study(7,3,parts)
+    return arras.Study(7,parts=parts)
 
 def test_hours():
     """A month has all of its UTC hours and no others"""
@@ -55,14 +59,36 @@ def test_sun():
     height = arras.sun(pd.date_range("2018-07-01",periods=24,freq="h",tz="UTC"),32.0,-86.0)
     assert height.argmax() == 17 and height[6] == 0 and 0.95 < height.max() < 1
 
-def test_reduction(study,parts):
-    """Close substations share a bus, the lines between groups stay, and nothing is lost"""
-    group = study.busmap.bus
-    assert group[1] == group[2] and group[3] == group[4] and group[5] == group[6] and group.nunique() == 3
-    lines = {tuple(sorted((r.from_bus,r.to_bus))):r.lines for r in study.branches.itertuples()}
-    assert lines[tuple(sorted((group[1],group[3])))] == 2 and sum(lines.values()) == 4
+def kinds(branches):
+    """Type of each branch by its ends"""
+    return {tuple(sorted((int(r.from_bus),int(r.to_bus)))):r.type for r in branches.itertuples()}
+
+def test_network(study,parts):
+    """High-voltage lines are kept as they are, and nothing is lost from the rest"""
+    assert study.buses.name.tolist() == ["A","B","C","D"]
+    assert study.busmap.bus.tolist() == [1,2,3,1,2,3,4]
+    real = study.branches[study.branches.type == "line"]
+    assert real.x_pu.tolist() == [.1,.1,.1] and set(kinds(real)) == {(1,2),(2,3),(1,3)}
     assert study.generators.Pmax_MW.sum() == parts["generators"].Pmax_MW.sum()
     assert np.allclose(study.load.sum(axis=1),parts["hourly"].sum(axis=1))
+
+@pytest.mark.parametrize("share,expected",[(1/3,{(1,2),(3,4)}),(0,{(1,2),(1,3),(3,4)}),(2,{(3,4)})])
+def test_equivalents(parts,share,expected):
+    """An equivalent is kept if it joins parts, or carries the share asked for"""
+    group,far,keep = arras.backbone(parts["buses"],parts["branches"])
+    buses = arras.reduce_buses(parts["buses"],group,keep)
+    branches = arras.reduce_branches(parts["branches"],group,far,buses,share)
+    extra = branches[branches.type == "equivalent"]
+    assert set(kinds(extra)) == expected
+    # a-b with its two ends: 0.05+0.01+0.01
+    assert np.allclose(extra.x_pu[(extra.from_bus == 1) & (extra.to_bus == 2)],0.07)
+
+def test_backbone_errors(parts):
+    """Too high a voltage and an island without high voltage are errors"""
+    with pytest.raises(ValueError,match="needs 2"):
+        arras.backbone(parts["buses"],parts["branches"],500)
+    with pytest.raises(ValueError,match="not connected"):
+        arras.backbone(parts["buses"],parts["branches"][:3])
 
 def test_schedule(study):
     """Generation is load plus losses in every hour, within limits, and storage is off"""
@@ -71,6 +97,17 @@ def test_schedule(study):
     assert (study.schedule[:,study.generators.tech == "storage"] == 0).all()
     assert np.allclose(study.hours.generation_MW-study.hours.load_MW,study.hours.losses_MW,atol=1)
     assert study.hours.losses_MW.min() > 0
+
+def test_raised_rating(parts,monkeypatch):
+    """A rating is raised only on a line that has to carry more"""
+    monkeypatch.setattr(arras,"hours",lambda month: TIMES)
+    monkeypatch.setattr(arras,"renewable",lambda plants,times: (np.zeros((len(TIMES),3)),np.array(["","",""])))
+    monkeypatch.setattr(arras,"authorities",lambda plants,group,number,buses,times: pd.Series("TVA",index=buses.index))
+    parts["branches"].loc[8,"rate_MVA"] = 20.0  # the only way to D, which has a fifth of 200 MW
+    parts["shares"].loc[2,"bus"] = 7
+    branches = arras.Study(7,parts=parts).branches
+    raised = branches[branches.rate_MVA != branches.catalog_MVA]
+    assert raised.catalog_MVA.tolist() == [20.0] and 44 <= raised.rate_MVA.iloc[0] <= 46
 
 def test_schedule_fails(study):
     """An hour that has no power flow solution is an error, not a result"""
